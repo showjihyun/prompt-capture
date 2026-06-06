@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>capture-prompt — Claude Code CLI 요청 전문 캡처</title>
+  <style>
+    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Malgun Gothic",sans-serif;
+         max-width:920px;margin:40px auto;padding:0 20px;line-height:1.7;color:#1f2328}
+    h1{border-bottom:2px solid #d0d7de;padding-bottom:.3em}
+    h2{margin-top:2em;color:#0969da;border-bottom:1px solid #eaeef2;padding-bottom:.2em}
+    h3{margin-top:1.4em}
+    code{background:#f6f8fa;padding:.15em .4em;border-radius:5px;font-size:.88em}
+    pre{background:#0d1117;color:#e6edf3;padding:16px;border-radius:10px;overflow:auto;font-size:.82em;line-height:1.5}
+    table{border-collapse:collapse;width:100%;margin:1em 0}
+    th,td{border:1px solid #d0d7de;padding:.5em .7em;text-align:left;font-size:.92em;vertical-align:top}
+    th{background:#f6f8fa}
+    .desc{color:#57606a}
+    .pill{display:inline-block;background:#ddf4ff;color:#0969da;border-radius:12px;padding:.1em .7em;font-size:.8em;font-weight:600;margin-right:.3em}
+    .back{display:inline-block;margin-bottom:1em;color:#0969da;text-decoration:none}
+    a{color:#0969da}
+    .note{background:#fff8c5;border:1px solid #d4a72c55;border-radius:8px;padding:.8em 1em;font-size:.9em}
+    footer{margin-top:3em;padding-top:1em;border-top:1px solid #d0d7de;color:#57606a;font-size:.85em}
+  </style>
+</head>
+<body>
+  <a class="back" href="index.html">← 미리보기 홈</a>
+  <h1>capture-prompt</h1>
+  <p>
+    <span class="pill">실전 도구</span><span class="pill">소스 무수정</span><span class="pill">npm 의존성 0</span>
+  </p>
+  <p>
+    Claude Code CLI가 <strong>실제로 Anthropic API에 전송하는 요청 전문</strong>(<code>system</code>·<code>messages</code>·<code>tools</code>)과
+    <strong>모델 응답</strong>을, 클로드 코드 소스를 전혀 건드리지 않고 캡처하는 자립형 스킬입니다.
+    공식 환경변수 <code>ANTHROPIC_BASE_URL</code>로 로컬 프록시를 끼워, TLS 이전 평문 구간에서 본문을 그대로 떠서
+    JSON·JSONL·Markdown으로 떨굽니다.
+  </p>
+
+  <h2>1. 핵심 원리</h2>
+  <p>CLI → 로컬 프록시(평문 HTTP, 본문 가독) → 실제 HTTPS 엔드포인트(인증 헤더 그대로) 포워딩. 응답은 그대로 흘려보내며 동시에 탭(tap)해서 기록.</p>
+  <pre>   ┌───────────┐  plain HTTP (readable)  ┌────────┐  HTTPS (auth intact)  ┌────────────────┐
+   │ claude CLI│ ─────────────────────▶ │ proxy  │ ────────────────────▶ │ api.anthropic… │
+   │ (-p / TUI)│  ANTHROPIC_BASE_URL=   │ (node) │   forwardHeaders()    │  또는 게이트웨이 │
+   └───────────┘  http://127.0.0.1:8788 └───┬────┘ ◀──────────────────── └────────────────┘
+                                            │ 요청/응답 verbatim 기록
+                                            ▼
+                       &lt;cwd&gt;/api-capture/  *.json · requests.jsonl · requests.md · responses.jsonl</pre>
+  <p class="note">
+    <strong>왜 가치 있나:</strong> <code>system</code>/<code>tools</code> 갈래와 주입된 컨텍스트 메시지(<code>prependUserContext</code>: claudeMd/currentDate)는
+    클로드 코드의 transcript에 남지 않고 매 요청 재조립되어 와이어에서만 보입니다. 프록시가 이를 관측 가능하게 만드는 유일한 지점입니다.
+  </p>
+
+  <h2>2. 구성 요소</h2>
+  <table>
+    <tr><th>파일</th><th>역할</th><th>출력</th></tr>
+    <tr><td><code>capture.mjs</code></td><td>one-shot: 프록시 + <code>claude -p</code> 1회 + 캡처</td><td><code>&lt;ts&gt;-&lt;seq&gt;-_v1_messages.json</code> + <code>.md</code> + <code>.response.txt</code></td></tr>
+    <tr><td><code>serve.mjs</code></td><td>연속: 상시 프록시, 모든 요청 누적</td><td><code>requests.jsonl</code> · <code>requests.md</code> · <code>responses.jsonl</code></td></tr>
+    <tr><td><code>view.mjs</code></td><td>뷰어: 캡처/JSONL → 콘솔·Markdown 재생성</td><td><code>*.md</code> / <code>requests.view.md</code></td></tr>
+    <tr><td><code>claude-cap.ps1</code> / <code>.sh</code></td><td>안전 런처(ON/OFF) — 프록시 자동 기동, 평소 <code>claude</code> 무영향</td><td><code>status</code> / <code>stop</code></td></tr>
+    <tr><td><code>selfcheck.mjs</code></td><td>오프라인 통합 테스트(mock 업스트림, 무비용)</td><td>14 단언 전부 PASS</td></tr>
+  </table>
+
+  <h2>3. 사용 — 세 가지 방식</h2>
+  <h3>one-shot (요청 1건)</h3>
+  <pre>node ~/.claude/skills/capture-prompt/capture.mjs "프롬프트"  [--full] [--all] [--no-response]</pre>
+  <h3>연속 (모든 요청 누적)</h3>
+  <pre># 터미널 1
+node ~/.claude/skills/capture-prompt/serve.mjs
+# 터미널 2
+$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8788"; claude</pre>
+  <h3>항상-켜둠 런처 (권장)</h3>
+  <pre>claude-cap            # 그 세션만 캡처(프록시 자동 기동), 평소 claude는 그대로
+claude-cap status     # ON/OFF + 출력 경로
+claude-cap stop       # graceful flush 후 종료</pre>
+
+  <h2>4. 출력 포맷</h2>
+  <table>
+    <tr><th>파일</th><th>형식</th><th>무손실</th><th>용도</th></tr>
+    <tr><td><code>*_v1_messages.json</code></td><td>pretty JSON (요청 1건)</td><td>예</td><td>one-shot 정본</td></tr>
+    <tr><td><code>*.response.txt</code></td><td>raw SSE</td><td>예</td><td>one-shot 모델 응답</td></tr>
+    <tr><td><code>requests.jsonl</code></td><td>JSON Lines + 메타(kind/turn/seq…)</td><td>예</td><td>연속 로그 · <code>jq</code> 분석</td></tr>
+    <tr><td><code>responses.jsonl</code></td><td><code>{seq,ts,status,sse}</code></td><td>예</td><td>연속 응답(요청과 <code>seq</code>로 조인)</td></tr>
+    <tr><td><code>requests.md</code> 등</td><td>Markdown(백틱 안전 펜스)</td><td>4000자 캡(<code>--full</code> 해제)</td><td>열람·공유</td></tr>
+  </table>
+
+  <h2>5. 설계 속성 · 한계</h2>
+  <ul>
+    <li><strong>소스 무수정</strong> — 공식 <code>ANTHROPIC_BASE_URL</code>만 사용. <strong>포터블</strong> — 머신 종속 경로 0, 기존 엔드포인트 자동 추종(게이트웨이/커스텀 base URL 지원).</li>
+    <li><strong>안전 포워딩</strong> — hop-by-hop 헤더·content-length 제거, identity 인코딩. <strong>무주입</strong> — 프롬프트는 stdin 전달. <strong>프라이버시</strong> — 본문만 기록(인증 헤더 미기록), 출력 폴더 <code>.gitignore</code> 자동 생성.</li>
+    <li><strong>비차단 I/O</strong> — append는 WriteStream/비동기로 이벤트 루프 미차단.</li>
+    <li><strong>한계</strong> — 소급 캡처 불가(프록시 먼저), Bedrock/Vertex는 <code>ANTHROPIC_BASE_URL</code>을 무시하므로 미지원.</li>
+  </ul>
+
+  <h2>6. 원문 문서 (GitLab 저장소에서 렌더링)</h2>
+  <ul>
+    <li><a href="http://10.10.20.193:30080/claudecode/claudecodeanal/-/blob/main/harness-engineering/capture-prompt/SKILL.md">SKILL.md</a> — 스킬 정의 · 사용법 · jq 레시피</li>
+    <li><a href="http://10.10.20.193:30080/claudecode/claudecodeanal/-/blob/main/harness-engineering/capture-prompt/claude-code-cli-capture-architecture.md">아키텍처 문서</a> — 구조·동작·데이터 흐름</li>
+    <li><a href="http://10.10.20.193:30080/claudecode/claudecodeanal/-/blob/main/harness-engineering/capture-prompt/claude-code-cli-capture.md">설치 가이드</a> — 설치 + <code>claude-cap</code> 등록</li>
+    <li><a href="http://10.10.20.193:30080/claudecode/claudecodeanal/-/tree/main/harness-engineering/capture-prompt">폴더 전체 보기</a> — 스크립트·런처·zip 번들</li>
+  </ul>
+
+  <footer>Claude Code — 하네스 엔지니어링 · capture-prompt 미리보기</footer>
+</body>
+</html>
